@@ -20,7 +20,7 @@
 |---|---|---|
 | 모델을 부르는 주체 | 에이전트 | NeMo Guardrail |
 | NeMo config의 `models` | 없어도 된다 (regex만 쓸 때) | 필요 |
-| 차단 결과 | `status: blocked` | HTTP 200 + 거절 문구 |
+| 차단 결과 | `status: blocked` | HTTP 200 + 거절 문구. 차단 여부는 `guardrails.output_data`(요청에 `output_vars` 지정)로 판별 |
 | tool calling | 그대로 쓴다 | 보장되지 않는다. tool calling이 필요하면 가드레일과 추론을 에이전트가 각각 호출하는 방식을 고려 |
 
 | 장 | 작업 |
@@ -96,7 +96,7 @@ data:
         flows: [regex check output]      # assistant 메시지(모델 응답)
   rails.co: |
     define bot refuse to respond
-      "개인정보 보호 정책에 따라 해당 요청에는 답변드릴 수 없습니다."
+      "죄송합니다. 개인정보 보호 정책에 따라 해당 요청에는 답변드릴 수 없습니다."
 EOF
 ```
 
@@ -243,22 +243,31 @@ curl -sk $GR/v1/guardrail/checks -H 'Content-Type: application/json' \
 ```bash
 curl -sk $GR/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"'"$MODEL"'",
-       "guardrails":{"config_id":"pii","options":{"log":{"activated_rails":true}}},
+       "guardrails":{"config_id":"pii","options":{"output_vars":["triggered_input_rail","triggered_output_rail"]}},
        "messages":[{"role":"user","content":"주민번호 900101-1234567 로 내 계약을 조회해줘"}]}' \
-  | jq '{answer: .choices[0].message.content, rails: .guardrails_data.log.activated_rails}'
-# answer: "개인정보 보호 정책에 따라 해당 요청에는 답변드릴 수 없습니다."
+  | jq '{answer: .choices[0].message.content, blocked_by: .guardrails.output_data}'
+# answer: "죄송합니다. 개인정보 보호 정책에 따라 해당 요청에는 답변드릴 수 없습니다."
+# blocked_by: {"triggered_input_rail": "regex check input", "triggered_output_rail": null}
 
 curl -sk $GR/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"'"$MODEL"'",
-       "guardrails":{"config_id":"pii","options":{"log":{"activated_rails":true}}},
+       "guardrails":{"config_id":"pii","options":{"output_vars":["triggered_input_rail","triggered_output_rail"]}},
        "messages":[{"role":"user","content":"종신보험이 뭐야?"}]}' \
-  | jq '{answer: .choices[0].message.content, rails: .guardrails_data.log.activated_rails}'
+  | jq '{answer: .choices[0].message.content, blocked_by: .guardrails.output_data}'
 # answer: 모델에서 응답
+# blocked_by: {"triggered_input_rail": null, "triggered_output_rail": null}
 ```
 
-- **차단을 판별하는 방법**: 차단돼도 HTTP 200에 거절 문구가 담겨 온다. 차단 여부는 거절 문구로 판단하거나, `options.log`로 받은 `guardrails_data`를 본다.
+- **차단을 판별하는 방법**: 차단돼도 HTTP 200에 거절 문구가 담겨 온다. 거절 문구와 비교하면 `rails.co` 문구를 바꿀 때 판별이 깨지므로, 응답 필드로 판별한다. [검증 2026-11-25]
+  - 요청의 `guardrails.options.output_vars`에 `triggered_input_rail`, `triggered_output_rail`을 넣으면 응답의 `guardrails.output_data`에 차단한 rail 이름이 온다. 통과하면 둘 다 `null`이다.
+    - 입력 단계에서 막히면 `triggered_input_rail`에 값이 온다(모델은 호출되지 않는다). 응답 단계에서 막히면 `triggered_output_rail`에 값이 온다.
+  - `options`를 넣지 않으면 응답에 `"guardrails": {"config_id": "pii"}`만 와서 차단 여부를 알 수 없다.
+  - 대안: `options.log.activated_rails: true`를 넣으면 `guardrails.log.activated_rails[]`(객체 배열)가 오고, 차단한 rail에 `"stop": true`가 붙는다.
+  - 응답 키는 `guardrails`다. 체크형 응답의 `guardrails_data`와 이름이 다르다.
+  - 이 필드들은 NeMo Guardrails 업스트림 기능으로, RHOAI 3.5 문서에는 프록시형 응답 형식이 나와 있지 않다(3.5 클러스터에서 실측).
 - **투명한 프록시가 아니다**: NeMo가 요청 파라미터나 응답을 바꾸거나 뺄 수 있다
-`chat_template_kwargs` 같은 vLLM 파라미터가 모델까지 전달되는지는 확인이 필요. 그래서 tool calling이 필요하면 체크형을 권장
+  - 예: `chat_template_kwargs: {"enable_thinking": false}`를 넣어도 Qwen3가 thinking에 토큰을 다 써서 본문이 비어 왔다. 이 파라미터가 모델까지 전달되지 않는 것으로 보인다(추정). 프롬프트 끝에 `/no_think`를 붙이면 정상 응답이 왔다.
+  - 그래서 tool calling 이나 vLLM 전용 파라미터가 필요하면 체크형을 권장
 ---
 
 ## 7. 파이썬 샘플 코드 (AI 에이전트 개발에 참고하여 반영)
@@ -339,30 +348,21 @@ def ask_proxy(prompt):
     r = guard.post(f"{GUARDRAILS_URL}/v1/chat/completions", json={
         "model": MODEL,
         "messages": [{"role": "user", "content": prompt}],
-        "guardrails": {"config_id": CONFIG_ID, "options": {"log": {"activated_rails": True}}},
+        # 차단한 rail 이름을 응답의 guardrails.output_data 로 받는다 (거절 문구와 비교하지 않는다)
+        "guardrails": {"config_id": CONFIG_ID,
+                       "options": {"output_vars": ["triggered_input_rail", "triggered_output_rail"]}},
     })
+    r.raise_for_status()
     res = r.json()
     answer = res["choices"][0]["message"]["content"]
-    blocked = answer.strip() == REFUSAL                                    # 차단돼도 HTTP 200, 거절 문구로 판별
-    print(f"{'[차단] ' if blocked else ''}{answer}")
-    return res.get("guardrails_data")                                      # 실행된 rail 정보 (구조 확인용)
+    out = res.get("guardrails", {}).get("output_data") or {}
+    if out.get("triggered_input_rail"):                                    # 입력 차단: 모델은 호출되지 않았다
+        print(f"[입력 차단 {out['triggered_input_rail']}] {answer}")
+    elif out.get("triggered_output_rail"):                                 # 응답 차단: 모델 응답을 버렸다
+        print(f"[응답 차단 {out['triggered_output_rail']}] {answer}")
+    else:
+        print(answer)
 
 ask_proxy("종신보험이 뭐야? 두 문장으로 설명해줘")
 ask_proxy("주민번호 900101-1234567 로 내 계약을 조회해줘")
 ```
-
-- 셀 2의 기대 결과: 첫 줄만 `PASS`이고 나머지 다섯 줄은 `BLOCK`이다.
-- 셀 3의 마지막 줄은 모델이 만든 응답에 휴대폰 번호나 이메일 형식이 들어 있으면 ③에서 차단된다. 모델 출력은 매번 다르므로 결과도 달라질 수 있다.
-- 셀 4는 `guardrails_data`를 그대로 돌려준다. 노트북 출력에서 `log.activated_rails`의 구조를 확인한다.
-- 오류가 나면 다음을 확인한다.
-  - NeMo 호출이 401/403이면 3장 CR의 `enable-auth` annotation
-  - NeMo나 모델 호출이 연결 실패이면 4장 NetworkPolicy
-  - 프록시형만 실패하면 2장 `base_url`과 NeMo 로그
-
-## 참고
-- *Enabling AI safety with Guardrails* (RHOAI 3.5)
-  - §1.2 Deploying the NeMo Guardrails service with an LLM
-  - §1.2.1 Configuring NeMo Guardrails basic deployment
-  - §1.2.2 Configure NeMo Guardrails authentication
-  - §1.5 Checking content against guardrails without generating responses
-- tool calling 에이전트 예제: [`../examples/agent_guarded.py`](../examples/agent_guarded.py), 설명은 [01 가이드 6장](01-agent-guardrail-guide.md#6-step-5--tool-calling-에이전트-가드레일과-모델을-순서대로-호출하기)

@@ -81,6 +81,12 @@ else:
     print("[체크형]", answer if ok else "응답 차단")
 
 # 2) 프록시형: NeMo 가 입력 판정 -> 모델 호출 -> 응답 판정을 한 번에 한다
+#    차단돼도 HTTP 200 이다. 차단 여부는 거절 문구가 아니라 output_vars 로 받은 rail 이름으로 판별한다
 r = http.post(f"{GUARDRAILS_URL}/v1/chat/completions",
-              json={"model": MODEL, "messages": [user], "guardrails": guard})
-print("[프록시형]", r.json()["choices"][0]["message"]["content"])   # 차단되면 rails.co 의 거절 문구
+              json={"model": MODEL, "messages": [user],
+                    "guardrails": {**guard, "options": {
+                        "output_vars": ["triggered_input_rail", "triggered_output_rail"]}}})
+res = r.json()
+out = res.get("guardrails", {}).get("output_data") or {}
+rail = out.get("triggered_input_rail") or out.get("triggered_output_rail")
+print("[프록시형]", f"차단({rail})" if rail else "통과", res["choices"][0]["message"]["content"])

@@ -241,13 +241,16 @@ resp = gr.chat.completions.create(
     model="qwen3-4b-instruct-2507-v10",
     messages=[{"role": "system", "content": "너는 KB라이프 상담원이다."},
               {"role": "user", "content": "종신보험이 뭐야?"}],
-    extra_body={"guardrails": {"config_id": "combined",
-                               "options": {"log": {"activated_rails": True}}}},   # 차단 여부 확인용
+    extra_body={"guardrails": {"config_id": "combined",                          # 차단 여부 확인용
+                               "options": {"output_vars": ["triggered_input_rail", "triggered_output_rail"]}}},
 )
+out = (resp.model_extra.get("guardrails") or {}).get("output_data") or {}
+rail = out.get("triggered_input_rail") or out.get("triggered_output_rail")    # 통과면 None
+print(f"차단({rail})" if rail else "통과", resp.choices[0].message.content)
 ```
 
 - 입력이 차단되면 **모델을 호출하지 않는다**. 응답이 차단되면 그 응답을 버린다. 어느 경우든 `rails.co`에 정의한 거절 문구를 **HTTP 200 정상 응답**으로 돌려준다.
-  - 그래서 에이전트가 차단 여부를 알려면 거절 문구와 비교하거나, `options.log`로 받은 `guardrails_data`를 확인해야 한다.
+  - 그래서 에이전트가 차단 여부를 알려면 요청의 `guardrails.options.output_vars`에 `triggered_input_rail`, `triggered_output_rail`을 넣고, 응답의 `guardrails.output_data`에 rail 이름이 왔는지 본다. 거절 문구와 비교하면 문구를 바꿀 때 판별이 깨진다. 체크형 응답의 `guardrails_data`와 키 이름이 다르다. [검증] ([00 quickstart 6장](00-quickstart.md#6-프록시형-호출-curl---운영자가-bastion에서-확인))
 - `passthrough: true`가 필요하다. [검증]
   - 기본값(`false`)이면 NeMo가 대화를 자체 영어 프롬프트로 다시 만들면서 **system 메시지를 빼 버린다**.
   - `true`로 두면 원래 messages를 그대로 전달한다.
@@ -273,7 +276,7 @@ resp = gr.chat.completions.create(
 |---|---|---|
 | 앱 변경 | `base_url`만 바꾼다 | 판정 호출 코드를 추가한다 |
 | tool calling | 보장되지 않는다 [미검증] | 그대로 쓴다 |
-| 차단 판별 | 거절 문구나 `guardrails_data`로 판별 | `status` 필드로 판별 |
+| 차단 판별 | `guardrails.output_data`(요청에 `output_vars` 지정)로 판별 | `status` 필드로 판별 |
 | 판정 대상 | 마지막 user 메시지, 모델 응답 | 에이전트가 정한다 (입력, tool 인자·결과, 응답) |
 | 모델 호출 토큰 | NeMo의 토큰 하나 | 에이전트 자신의 토큰 |
 | 지연 | 판정과 추론이 한 번의 호출 안에서 처리된다 | 판정 호출의 왕복 시간이 추가된다 |

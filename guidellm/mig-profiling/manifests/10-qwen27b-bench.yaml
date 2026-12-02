@@ -1,0 +1,127 @@
+# Qwen27B 프로파일 비교용 ISVC 3개 (1g.67gb / 2g.67gb / 통 GPU). 측정이 끝나면 지운다.
+# - 세 ISVC 는 GPU 리소스 이름만 다르고 이미지·vLLM 인자는 같다. 그래야 프로파일 차이만 비교된다
+#   (YAML anchor 는 문서(---)를 넘지 못하므로 args 를 세 번 적었다. 고칠 때 세 곳을 같이 고친다)
+# - 바꿀 값(<...>): storageUri(운영과 같은 modelcar digest), runtime(운영과 같은 ServingRuntime 이름)
+# - vLLM 인자는 운영 값과 맞춘다. 특히 --kv-cache-dtype, --max-num-batched-tokens, --enable-prefix-caching
+#   (합성 데이터는 프롬프트가 무작위라 prefix cache 가 맞지 않는다 → 최악 조건 측정)
+# - 인증을 끄고 같은 네임스페이스의 bench 파드만 호출한다. default-deny NetworkPolicy 가 있으면 20-bench-pod.yaml 의 정책을 쓴다
+# - 통 GPU 측정은 MIG 가 꺼진 GPU(6·7)가 비어 있어야 한다 (GLM 을 잠시 내리거나 측정 창을 잡는다)
+# - deploymentStrategy/ resources 필드: KServe ISVC 스펙 기준. RawDeployment 는 'serving.kserve.io/deploymentMode: Standard'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kbl-mig-bench
+  labels:
+    opendatahub.io/dashboard: "false"
+---
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: qwen27b-mig-1g67
+  namespace: kbl-mig-bench
+  annotations:
+    serving.kserve.io/deploymentMode: Standard
+    opendatahub.io/hardware-profile-name: mig-1g-67gb
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+  labels:
+    kblife.co.kr/bench: mig-profiling
+spec:
+  predictor:
+    deploymentStrategy:
+      type: Recreate
+    minReplicas: 1
+    maxReplicas: 1
+    model:
+      modelFormat:
+        name: vLLM
+      runtime: <운영과 같은 vLLM ServingRuntime 이름>
+      storageUri: oci://<registry>/<qwen27b-nvfp4-modelcar>@sha256:<digest>
+      args:
+        - --served-model-name=qwen27b
+        - --max-model-len=90000            # 80k 입력 + 출력 512 + 여유
+        - --gpu-memory-utilization=0.90
+        - --kv-cache-dtype=fp8             # 운영 값과 맞춘다
+        - --max-num-seqs=64
+      env:
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: VLLM_NO_USAGE_STATS
+          value: "1"
+      resources:
+        limits:   {cpu: "8", memory: 64Gi, nvidia.com/mig-1g.67gb: "1"}
+        requests: {cpu: "4", memory: 48Gi, nvidia.com/mig-1g.67gb: "1"}
+---
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: qwen27b-mig-2g67
+  namespace: kbl-mig-bench
+  annotations:
+    serving.kserve.io/deploymentMode: Standard
+    opendatahub.io/hardware-profile-name: mig-2g-67gb
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+  labels:
+    kblife.co.kr/bench: mig-profiling
+spec:
+  predictor:
+    deploymentStrategy:
+      type: Recreate
+    minReplicas: 1
+    maxReplicas: 1
+    model:
+      modelFormat:
+        name: vLLM
+      runtime: <운영과 같은 vLLM ServingRuntime 이름>
+      storageUri: oci://<registry>/<qwen27b-nvfp4-modelcar>@sha256:<digest>
+      args:
+        - --served-model-name=qwen27b
+        - --max-model-len=90000            # 80k 입력 + 출력 512 + 여유
+        - --gpu-memory-utilization=0.90
+        - --kv-cache-dtype=fp8             # 운영 값과 맞춘다
+        - --max-num-seqs=64
+      env:
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: VLLM_NO_USAGE_STATS
+          value: "1"
+      resources:
+        limits:   {cpu: "8", memory: 64Gi, nvidia.com/mig-2g.67gb: "1"}
+        requests: {cpu: "4", memory: 48Gi, nvidia.com/mig-2g.67gb: "1"}
+---
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: qwen27b-full
+  namespace: kbl-mig-bench
+  annotations:
+    serving.kserve.io/deploymentMode: Standard
+    # 통 GPU 프로파일 (rhoai-serving-gitops ops/platform/hardwareprofile-gpu.yaml). 고객 클러스터 이름으로 바꾼다
+    opendatahub.io/hardware-profile-name: nvidia-gpu-serving
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+  labels:
+    kblife.co.kr/bench: mig-profiling
+spec:
+  predictor:
+    deploymentStrategy:
+      type: Recreate
+    minReplicas: 1
+    maxReplicas: 1
+    model:
+      modelFormat:
+        name: vLLM
+      runtime: <운영과 같은 vLLM ServingRuntime 이름>
+      storageUri: oci://<registry>/<qwen27b-nvfp4-modelcar>@sha256:<digest>
+      args:
+        - --served-model-name=qwen27b
+        - --max-model-len=90000            # 80k 입력 + 출력 512 + 여유
+        - --gpu-memory-utilization=0.90
+        - --kv-cache-dtype=fp8             # 운영 값과 맞춘다
+        - --max-num-seqs=64
+      env:
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: VLLM_NO_USAGE_STATS
+          value: "1"
+      resources:
+        limits:   {cpu: "16", memory: 128Gi, nvidia.com/gpu: "1"}
+        requests: {cpu: "8", memory: 96Gi, nvidia.com/gpu: "1"}

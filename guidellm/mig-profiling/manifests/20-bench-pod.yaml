@@ -1,0 +1,105 @@
+# 부하 발생 파드. 기동하면 bench.sh 를 한 번 돌리고 결과를 /results 에 남긴 채 대기한다.
+#   oc logs -f mig-bench -n kbl-mig-bench          # 진행 상황
+#   oc cp kbl-mig-bench/mig-bench:/results ./results  # 끝나면 결과 회수 (emptyDir 라 파드를 지우면 사라진다)
+# - GuideLLM 은 CLI 로 직접 돌린다 (EvalHub·MLflow 불필요). CLI 문법은 v0.7.x 기준: guidellm run --backend kind=... (README)
+#   이미지 태그를 바꾸면 'guidellm run --help' 로 옵션을 다시 확인한다
+# - 폐쇄망: guidellm 이미지를 사내 레지스트리로 반입해 image 를 바꾼다
+# - tokenizer: 합성 데이터의 토큰 수를 세려고 필요하다. 모델 modelcar 이미지에서 init container 로 복사한다
+#   (modelcar 는 /models 아래에 모델 파일이 있다. 파일 위치가 다르면 cp 경로를 고친다)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mig-bench-script
+  namespace: kbl-mig-bench
+data:
+  bench.sh: |
+    #!/bin/sh
+    # 대상 × 입력 길이 × 부하를 차례로 실행한다. 한 번에 하나만 돌려 서로 간섭하지 않게 한다
+    set -u
+    : "${TARGETS:=mig-1g67=http://qwen27b-mig-1g67-predictor.kbl-mig-bench.svc.cluster.local:80 mig-2g67=http://qwen27b-mig-2g67-predictor.kbl-mig-bench.svc.cluster.local:80 full=http://qwen27b-full-predictor.kbl-mig-bench.svc.cluster.local:80}"
+    : "${LENGTHS:=8000 32000 50000 80000}"   # 입력 토큰
+    : "${OUTPUT_TOKENS:=512}"
+    : "${STREAMS:=4 8 16}"                   # concurrent 동시 요청 수. 단건(synchronous)은 항상 먼저 돈다
+    : "${MAX_SECONDS:=180}"                  # concurrent 한 단계 측정 시간
+    : "${SYNC_REQUESTS:=8}"                  # synchronous 요청 수
+    : "${REQUEST_FORMAT:=/v1/completions}"   # reasoning parser 가 켜진 모델은 chat 으로 TTFT 를 못 잰다 → completions
+    run() {  # $1=대상 $2=url $3=길이 $4=profile 이름 $5..=guidellm 옵션
+      name=$1; url=$2; len=$3; prof=$4; shift 4
+      dir=/results/$name/in$len/$prof; mkdir -p "$dir"
+      echo "=== $(date +%H:%M:%S) $name in=$len $prof"
+      GUIDELLM__DEFAULT_RESULTS_DIR="$dir" guidellm run \
+        --backend "kind=openai_http,target=$url,request_format=$REQUEST_FORMAT" \
+        --tokenizer "kind=huggingface_auto,model=/tokenizer" \
+        --data "kind=synthetic_text,prompt_tokens=$len,output_tokens=$OUTPUT_TOKENS" \
+        "$@" > "$dir/stdout.log" 2>&1 || echo "    실패: $dir/stdout.log"
+    }
+    for t in $TARGETS; do
+      name=${t%%=*}; url=${t#*=}
+      until python3 -c "import urllib.request,sys; urllib.request.urlopen(sys.argv[1]+'/v1/models', timeout=10)" "$url" 2>/dev/null; do echo "대기: $name ($url) 준비 안 됨"; sleep 30; done
+      for len in $LENGTHS; do
+        run "$name" "$url" "$len" sync --profile kind=synchronous \
+          --constraint "kind=max_requests,count=$SYNC_REQUESTS"
+        for s in $STREAMS; do
+          run "$name" "$url" "$len" "c$s" --profile "kind=concurrent,streams=$s,warmup=0.1,cooldown=0.1" \
+            --constraint "kind=max_duration,seconds=$MAX_SECONDS" --constraint "kind=max_errors,count=20"
+        done
+      done
+    done
+    echo "=== 완료 $(date). oc cp kbl-mig-bench/mig-bench:/results ./results"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mig-bench
+  namespace: kbl-mig-bench
+  labels:
+    app: mig-bench
+spec:
+  restartPolicy: Never
+  initContainers:
+    - name: tokenizer
+      image: <registry>/<qwen27b-nvfp4-modelcar>@sha256:<digest>   # 10-qwen27b-bench.yaml 의 storageUri 와 같은 이미지
+      command: ["sh", "-c", "cp /models/*.json /models/*.txt /models/*.model /tokenizer/ 2>/dev/null; ls /tokenizer"]
+      volumeMounts:
+        - {name: tokenizer, mountPath: /tokenizer}
+  containers:
+    - name: guidellm
+      image: ghcr.io/vllm-project/guidellm:v0.7.2   # 태그 고정. 폐쇄망은 사내 레지스트리 주소로
+      command: ["sh", "-c", "sh /scripts/bench.sh; sleep infinity"]
+      env:
+        - {name: HF_HUB_OFFLINE, value: "1"}
+        - {name: STREAMS, value: "4 8 16"}
+        - {name: MAX_SECONDS, value: "180"}
+      resources:
+        requests: {cpu: "4", memory: 8Gi}
+        limits: {cpu: "8", memory: 16Gi}
+      volumeMounts:
+        - {name: scripts, mountPath: /scripts}
+        - {name: tokenizer, mountPath: /tokenizer}
+        - {name: results, mountPath: /results}
+  volumes:
+    - name: scripts
+      configMap: {name: mig-bench-script}
+    - name: tokenizer
+      emptyDir: {}
+    - name: results
+      emptyDir: {sizeLimit: 5Gi}
+---
+# default-deny 정책이 있는 클러스터용: bench 파드 → 모델 파드(8080)만 허용
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-mig-bench
+  namespace: kbl-mig-bench
+spec:
+  podSelector:
+    matchExpressions:   # KServe 가 predictor 파드에 붙이는 라벨
+      - {key: serving.kserve.io/inferenceservice, operator: Exists}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: mig-bench
+      ports:
+        - {protocol: TCP, port: 8080}

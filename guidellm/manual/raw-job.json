@@ -1,0 +1,24 @@
+{
+  "name": "guidellm-raw",
+  "model": {
+    "url": "https://qwen3-1-7b-predictor.kbl-models.svc.cluster.local:8443/v1",
+    "name": "qwen3-1-7b",
+    "auth": {"secret_ref": "kbl-perf-raw"}
+  },
+  "experiment": {"name": "guidellm-manual"},
+  "benchmarks": [
+    {
+      "provider_id": "kbl_guidellm",
+      "id": "concurrent",
+      "parameters": {
+        "profile": "concurrent",
+        "rate": 4,
+        "max_seconds": 30,
+        "data": "prompt_tokens=256,output_tokens=128",
+        "processor": "Qwen/Qwen3-1.7B",
+        "request_type": "text_completions",
+        "outputs": "json,csv,yaml"
+      }
+    }
+  ]
+}

@@ -67,6 +67,13 @@ uv run --with "eval-hub-sdk[client]==1.0.7" python guidellm/basic_job.py
 - SDK 응답 모델은 서버의 `test`(PASS/FAIL) 필드를 버리므로, 판정은 파일 안의 기준값으로 계산한다.
 - p95 요약 표는 `client.jobs.get_logs()`로 가져온다. `oc logs`가 필요 없다.
 
+## 파이썬 없이: JSON + curl
+
+[manual/](manual/README.md) 에 job 본문 두 개와 `submit.sh`(curl + jq)가 있다. `simple-job.json` 은 인증 없는 모델과 시스템 provider 로 가장 간단하게, `raw-job.json` 은 운영 경로(8443, 토큰)와 MLflow 기록까지 한다.
+```bash
+cd manual && ./submit.sh simple-job.json
+```
+
 ## MLflow에서 결과 보기
 
 | provider | adapter 이미지 | MLflow 기록 |

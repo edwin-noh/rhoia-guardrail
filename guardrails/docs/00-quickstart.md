@@ -2,6 +2,8 @@
 
 `kbl-guardrail` 네임스페이스에 NeMo Guardrails를 설치하고, 기본 개인정보(PII) 정규식 rail을 **체크형**과 **프록시형**으로 호출하는 방법을 정리
 
+> 개발계(인증 없음) 기준이다. 모델과 가드레일에 인증이 켜진 운영계는 [00-quickstart-prd.md](00-quickstart-prd.md)를 본다.
+
 | 항목 | 개발계 예시 값 |
 |---|---|
 | 모델 | 네임스페이스 `model-hub` |

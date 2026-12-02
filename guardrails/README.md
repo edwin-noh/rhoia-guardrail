@@ -10,6 +10,7 @@ RHOAI 3.5에서는 FMS Guardrails Orchestrator가 deprecated 되었다. NeMo Gua
 | 문서 | 내용 |
 |---|---|
 | [docs/00-quickstart.md](docs/00-quickstart.md) | 퀵스타트: `kbl-guardrail` 에 NeMo 설치 → 체크형·프록시형 호출 (`kbl-models` 모델) |
+| [docs/00-quickstart-prd.md](docs/00-quickstart-prd.md) | 퀵스타트 운영계: 모델·가드레일 인증을 켠 상태 (에이전트 SA `ocp-app-sa`, NeMo 전용 SA 토큰, NetworkPolicy) |
 | [docs/01-agent-guardrail-guide.md](docs/01-agent-guardrail-guide.md) | 주민등록번호 차단, 프록시형과 체크형, 모델 응답 판정, tool calling 에이전트의 순차 호출 (ISVC) |
 | [docs/02-maas-guardrail-guide.md](docs/02-maas-guardrail-guide.md) | MaaS 모델에 적용하기 |
 | [docs/03-prompt-injection.md](docs/03-prompt-injection.md) | 프롬프트 인젝션을 가드레일로 막을 수 있는가 |
